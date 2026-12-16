@@ -102,3 +102,45 @@ def test_stage_write_returns_failure_on_disk_error(tmp_path, monkeypatch):
 def test_stage_write_rejects_unknown_subsystem():
     result = wa.stage_write("unknown", {}, summary="test", origin="foreground")
     assert result.get("success") is False
+
+
+def test_memory_caller_refuses_unverified_staging(monkeypatch):
+    from tools import memory_tool
+    monkeypatch.setattr(memory_tool, "_pin_matched_entries", lambda _store, _payload: None)
+    monkeypatch.setattr(wa, "evaluate_gate", lambda *_a, **_k: wa.GateDecision(stage=True, message="pending"))
+    monkeypatch.setattr(wa, "stage_write", lambda *_a, **_k: {"success": False, "error": "disk full"})
+    result = memory_tool._gate_or_stage(object(), "summary", "detail", {"action": "add"})
+    assert result is not None
+    assert "staged" not in result or '"success": false' in result.lower()
+
+
+def test_skill_caller_refuses_unverified_staging(monkeypatch):
+    from types import SimpleNamespace
+    import approval
+    from tools import skill_manager_tool
+
+    fake = SimpleNamespace(
+        SKILLS=wa.SKILLS,
+        evaluate_gate=lambda *_a, **_k: wa.GateDecision(stage=True, message="pending"),
+        stage_write=lambda *_a, **_k: {"success": False, "error": "disk full"},
+        current_origin=lambda: "foreground",
+    )
+    monkeypatch.setattr(approval, "write_approval", fake, raising=False)
+    result = skill_manager_tool._run_write_gate(lambda _wa: ({"action": "create"}, "test"))
+    assert result is not None
+    assert "refused" in result.lower()
+
+
+def test_skill_caller_fails_closed_when_approval_import_fails(monkeypatch):
+    import builtins
+    from tools import skill_manager_tool
+
+    real_import = builtins.__import__
+    def fail_approval_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "approval" and "write_approval" in fromlist:
+            raise ImportError("synthetic approval import failure")
+        return real_import(name, globals, locals, fromlist, level)
+    monkeypatch.setattr(builtins, "__import__", fail_approval_import)
+    result = skill_manager_tool._run_write_gate(lambda _wa: pytest.fail("staging callback must not run"))
+    assert result is not None
+    assert "refused" in result.lower()
