@@ -11,7 +11,7 @@ from approval import write_approval as wa
 @pytest.mark.parametrize("value, expected", [(True, True), (False, False), ("true", True),
     ("enabled", True), ("false", False), ("off", False), ("0", False)])
 def test_explicit_values_are_respected(monkeypatch, value, expected):
-    monkeypatch.setattr(config_module, "read_user_config_raw",
+    monkeypatch.setattr(config_module, "read_raw_config_readonly",
                         lambda: {"memory": {"write_approval": value}})
     assert wa._read_write_approval_setting(wa.MEMORY) is expected
 
@@ -19,13 +19,13 @@ def test_explicit_values_are_respected(monkeypatch, value, expected):
 @pytest.mark.parametrize("raw", [{}, {"memory": {}}, {"memory": {"write_approval": None}},
     {"memory": {"write_approval": "perhaps"}}, {"memory": {"write_approval": 1}}])
 def test_missing_null_and_invalid_values_raise(monkeypatch, raw):
-    monkeypatch.setattr(config_module, "read_user_config_raw", lambda: raw)
+    monkeypatch.setattr(config_module, "read_raw_config_readonly", lambda: raw)
     with pytest.raises(ValueError):
         wa._read_write_approval_setting(wa.MEMORY)
 
 
 def test_memory_and_skills_read_their_own_settings(monkeypatch):
-    monkeypatch.setattr(config_module, "read_user_config_raw", lambda: {
+    monkeypatch.setattr(config_module, "read_raw_config_readonly", lambda: {
         "memory": {"write_approval": False},
         "skills": {"write_approval": True},
     })
@@ -36,7 +36,7 @@ def test_memory_and_skills_read_their_own_settings(monkeypatch):
 def test_config_read_failure_is_reported_as_enabled(monkeypatch):
     def fail():
         raise OSError("synthetic config read failure")
-    monkeypatch.setattr(config_module, "read_user_config_raw", fail)
+    monkeypatch.setattr(config_module, "read_raw_config_readonly", fail)
     assert wa.write_approval_enabled(wa.MEMORY) is True
 
 
