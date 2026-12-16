@@ -52,11 +52,11 @@ def _read_write_approval_setting(subsystem: str) -> bool:
     """Read an explicitly configured per-subsystem gate; absent/invalid values raise."""
     if subsystem not in _SUBSYSTEMS:
         raise ValueError(f"Unknown write-approval subsystem: {subsystem!r}")
-    from hermes_cli.config import read_user_config_raw, cfg_get
+    from hermes_cli.config import read_raw_config_readonly, cfg_get
 
     # Read the user's authored config, not load_config(): DEFAULT_CONFIG injects False
     # for omitted keys and would silently turn a missing security setting into permission.
-    config = read_user_config_raw()
+    config = read_raw_config_readonly()
     value = cfg_get(config, subsystem, CONFIG_KEY, default=MISSING)
     if value is MISSING:
         raise ValueError(f"Missing required setting: {subsystem}.{CONFIG_KEY}")
