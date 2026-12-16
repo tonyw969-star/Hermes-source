@@ -2,9 +2,6 @@
 
 These tests never read, replace, or write the developer's real ~/.hermes/config.yaml.
 """
-import json
-from pathlib import Path
-
 import pytest
 
 from hermes_cli import config as config_module
