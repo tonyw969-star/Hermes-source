@@ -79,17 +79,16 @@ def write_approval_enabled(subsystem: str) -> bool:
 
 
 def _normalize_enabled(value: Any) -> bool:
-    """Compatibility normalizer; security decisions use _read_write_approval_setting instead."""
+    """Legacy normalizer retained for import compatibility; the gate uses strict raw-config validation."""
     if isinstance(value, bool):
         return value
-    if value is MISSING or value is None:
+    if value is MISSING or value is None or not isinstance(value, str):
+        return False
+    normalized = value.strip().lower()
+    if normalized in {"off", "false", "no", "0", "disable"}:
+        return False
+    if normalized in {"on", "true", "yes", "1", "enable"}:
         return True
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in _TRUTHY_STRINGS:
-            return True
-        if normalized in {"off", "false", "no", "0", "disable", "disabled"}:
-            return False
     return True
 
 
