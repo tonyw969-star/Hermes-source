@@ -702,22 +702,26 @@ _skill_gate_bypass: _ctxvars.ContextVar[bool] = _ctxvars.ContextVar(
 
 
 def _run_write_gate(build_staging):
-    """Shared write gate: None to proceed, else a JSON tool result (blocked/staged).
-    ``build_staging(wa) -> (payload, gist)`` runs only when staging. Fails open if
-    write_approval cannot be imported."""
+    """Shared write gate. Any import, evaluation, staging, or persistence error refuses the write."""
     try:
         from approval import write_approval as wa
-    except Exception:
-        return None  # fail open
-    decision = wa.evaluate_gate(wa.SKILLS)
-    if decision.allow:
-        return None
-    if decision.blocked:
-        return tool_error(decision.message, success=False)
-    payload, gist = build_staging(wa)
-    record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=wa.current_origin())
-    return json.dumps({"success": True, "staged": True, "pending_id": record["id"],
-                       "gist": gist, "message": decision.message}, ensure_ascii=False)
+        decision = wa.evaluate_gate(wa.SKILLS)
+        if decision.allow:
+            return None
+        if decision.blocked:
+            return tool_error(decision.message, success=False)
+        payload, gist = build_staging(wa)
+        record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=wa.current_origin())
+        if not isinstance(record, dict) or record.get("success") is False or not record.get("id"):
+            raise RuntimeError("Pending skill write was not persisted and verified")
+        return json.dumps({"success": True, "staged": True, "pending_id": record["id"],
+                           "gist": gist, "message": decision.message}, ensure_ascii=False)
+    except Exception as exc:
+        logger.error("Skill write approval failed; refusing mutation: %s", exc, exc_info=True)
+        return tool_error(
+            f"Skill write approval could not be verified ({type(exc).__name__}); write refused.",
+            success=False,
+        )
 
 
 def _apply_skill_write_gate(action, name, **payload_kwargs):
