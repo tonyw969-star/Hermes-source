@@ -3,8 +3,10 @@
 
 An explicit per-subsystem boolean ``write_approval`` gates cross-session
 memory (MEMORY.md / USER.md) and skill (SKILL.md + files) writes from
-foreground turns and background review. The owning subsystem tools enforce
-the gate. Only an explicitly configured ``false`` disables approval;
+foreground turns and background review. The owning ``memory`` and
+``skill_manage`` tools enforce this gate; generic file and terminal writes
+are separate paths and are not covered by it. Only an explicitly configured
+``false`` disables approval;
 missing, unreadable, null, or invalid values refuse the write. An explicit
 ``true`` prompts inline (memory, interactive CLI only) or stages the write
 under ``<HERMES_HOME>/pending/{memory,skills}/<id>.json`` for review.
