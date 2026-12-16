@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
 """Write-approval gate + pending store for memory and skill writes.
 
-A per-subsystem boolean ``write_approval`` gates the agent's cross-session writes —
-**memory** (MEMORY.md / USER.md) and **skills** (SKILL.md + files) — from either
-origin (**foreground** turn or **background_review** fork). The gate is enforced
-by the subsystem tools that own these writes (``memory``, ``skill_manage``);
-the generic file tools (``write_file``/``patch``) do not consult it (#60440
-tracks closing that gap). ``false`` (default) writes freely; ``true`` never
-commits directly: it prompts inline (memory, interactive CLI only) or **stages**
-the write under
-``<HERMES_HOME>/pending/{memory,skills}/<id>.json`` for out-of-band review.
+An explicit per-subsystem boolean ``write_approval`` gates cross-session
+memory (MEMORY.md / USER.md) and skill (SKILL.md + files) writes from
+foreground turns and background review. The owning subsystem tools enforce
+the gate. Only an explicitly configured ``false`` disables approval;
+missing, unreadable, null, or invalid values refuse the write. An explicit
+``true`` prompts inline (memory, interactive CLI only) or stages the write
+under ``<HERMES_HOME>/pending/{memory,skills}/<id>.json`` for review.
 """
 
 from __future__ import annotations
@@ -78,6 +76,21 @@ def write_approval_enabled(subsystem: str) -> bool:
     except Exception:
         logger.exception("Unable to read %s.%s; treating approval as enabled", subsystem, CONFIG_KEY)
         return True
+
+
+def _normalize_enabled(value: Any) -> bool:
+    """Compatibility normalizer; security decisions use _read_write_approval_setting instead."""
+    if isinstance(value, bool):
+        return value
+    if value is MISSING or value is None:
+        return True
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in _TRUTHY_STRINGS:
+            return True
+        if normalized in {"off", "false", "no", "0", "disable", "disabled"}:
+            return False
+    return True
 
 
 # --- Pending store (file-backed) ---
