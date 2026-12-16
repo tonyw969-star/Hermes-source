@@ -104,6 +104,8 @@ def _gate_or_stage(store: MemoryStore, summary: str, detail: str, payload: dict[
     FAILURE_CLASS.set("staged")
     try:
         record = wa.stage_write(wa.MEMORY, payload, summary=f"{summary}: {detail[:120]}", origin=wa.current_origin())
+        if not isinstance(record, dict) or record.get("success") is False or not record.get("id"):
+            raise RuntimeError("Pending memory write was not persisted and verified")
     except Exception as e:
         logger.warning(f"Failed to stage memory write ({type(e).__name__}); refusing: {e}", exc_info=True)
         FAILURE_CLASS.set("staging_failed")
@@ -215,6 +217,8 @@ def _background_delete_gate(store, action, operations, target="memory", content=
             summary=(f"background review consolidation ({'batch' if operations is not None else action} "
                      f"on {target}): {detail}")[:200],
             origin=wa.current_origin())
+        if not isinstance(record, dict) or record.get("success") is False or not record.get("id"):
+            raise RuntimeError("Pending background memory write was not persisted and verified")
         return json.dumps({
             "success": True, "staged": True, "proposal_staged": True, "pending_id": record["id"],
             "message": ("Background review may not delete memory entries unattended. The proposed "

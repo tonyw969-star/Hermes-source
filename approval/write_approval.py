@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Write-approval gate + pending store for memory and skill writes.
 
-A per-subsystem boolean ``write_approval`` gates the agent's cross-session writes —
-**memory** (MEMORY.md / USER.md) and **skills** (SKILL.md + files) — from either
-origin (**foreground** turn or **background_review** fork). The gate is enforced
-by the subsystem tools that own these writes (``memory``, ``skill_manage``);
-the generic file tools (``write_file``/``patch``) do not consult it (#60440
-tracks closing that gap). ``false`` (default) writes freely; ``true`` never
-commits directly: it prompts inline (memory, interactive CLI only) or **stages**
-the write under
-``<HERMES_HOME>/pending/{memory,skills}/<id>.json`` for out-of-band review.
+An explicit per-subsystem boolean ``write_approval`` gates cross-session
+memory (MEMORY.md / USER.md) and skill (SKILL.md + files) writes from
+foreground turns and background review. The owning ``memory`` and
+``skill_manage`` tools enforce this gate; generic file and terminal writes
+are separate paths and are not covered by it. Only an explicitly configured
+``false`` disables approval;
+missing, unreadable, null, or invalid values refuse the write. An explicit
+``true`` prompts inline (memory, interactive CLI only) or stages the write
+under ``<HERMES_HOME>/pending/{memory,skills}/<id>.json`` for review.
 """
 
 from __future__ import annotations
@@ -48,37 +48,49 @@ _TRUTHY_STRINGS = frozenset({"on", "true", "yes", "1", "approve", "enabled"})
 
 # --- Config resolution ---
 
-def write_approval_enabled(subsystem: str) -> bool:
-    """Read ``<subsystem>.write_approval``; pass through ``MISSING`` sentinel for absent config."""
+def _read_write_approval_setting(subsystem: str) -> bool:
+    """Read an explicitly configured per-subsystem gate; absent/invalid values raise."""
     if subsystem not in _SUBSYSTEMS:
-        return False
+        raise ValueError(f"Unknown write-approval subsystem: {subsystem!r}")
+    from hermes_cli.config import read_raw_config_readonly, cfg_get
+
+    # Read the user's authored config, not load_config(): DEFAULT_CONFIG injects False
+    # for omitted keys and would silently turn a missing security setting into permission.
+    config = read_raw_config_readonly()
+    value = cfg_get(config, subsystem, CONFIG_KEY, default=MISSING)
+    if value is MISSING:
+        raise ValueError(f"Missing required setting: {subsystem}.{CONFIG_KEY}")
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in _TRUTHY_STRINGS:
+            return True
+        if normalized in {"off", "false", "no", "0", "disable", "disabled"}:
+            return False
+    raise ValueError(f"Invalid {subsystem}.{CONFIG_KEY} value; use an explicit true or false")
+
+
+def write_approval_enabled(subsystem: str) -> bool:
+    """Return True on config errors so status/reporting never presents an unsafe 'off' state."""
     try:
-        from hermes_cli.config import load_config, cfg_get
-        # Pass MISSING through to distinguish missing config from explicit false/None values
-        val = cfg_get(load_config(), subsystem, CONFIG_KEY, default=MISSING)
-        if val is MISSING:
-            return False  # Missing config → gate closed (block writes via fail-closed)
-        return _normalize_enabled(val)
+        return _read_write_approval_setting(subsystem)
     except Exception:
-        return False  # Config load/parsing failure → gate closed (fail-closed)
+        logger.exception("Unable to read %s.%s; treating approval as enabled", subsystem, CONFIG_KEY)
+        return True
 
 
 def _normalize_enabled(value: Any) -> bool:
-    """Coerce a config value to bool. Missing/invalid config → False (fail-closed).
-    Explicit true/false values are respected; all other strings default to enabled."""
+    """Legacy normalizer retained for import compatibility; the gate uses strict raw-config validation."""
     if isinstance(value, bool):
-        return value  # Boolean literals pass through unchanged
-    if value is MISSING:
-        return False  # Sentinel for missing key → gate closed (block writes)
-    if value is None:
-        return False  # Explicit None = explicit disablement = gate off (allow immediate writes)
-    if not isinstance(value, str):
-        return False  # Invalid non-bool/non-string/None → gate closed
-    if value.strip().lower() == "false" or value.lower() in ("off", "no", "0", "disable"):
-        return False  # Explicit disablement = gate off (allow immediate writes)
-    if value.strip().lower() in ("true", "on", "yes", "1", "enable"):
-        return True  # Explicit enablement = gate on (require approval)
-    # Any other string treated as enabled for backward compat with legacy values
+        return value
+    if value is MISSING or value is None or not isinstance(value, str):
+        return False
+    normalized = value.strip().lower()
+    if normalized in {"off", "false", "no", "0", "disable"}:
+        return False
+    if normalized in {"on", "true", "yes", "1", "enable"}:
+        return True
     return True
 
 
@@ -97,6 +109,8 @@ def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin
     """Persist a pending write and return its record (``id`` + metadata). ``payload`` is the exact
     kwargs to replay the write on approval; ``origin`` is ``foreground`` or ``background_review``.
     Strict persistence: returns error on disk failure — must verify write can be retrieved."""
+    if subsystem not in _SUBSYSTEMS:
+        return {"success": False, "error": f"Unknown write-approval subsystem: {subsystem!r}"}
     pid = uuid.uuid4().hex[:8]
     record = {
         "id": pid, "subsystem": subsystem, "action": payload.get("action", ""),
@@ -107,8 +121,8 @@ def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin
         atomic_json_write(_pending_path(subsystem, pid), record)
         # Verify persistence by retrieving the record
         retrieved = get_pending(subsystem, pid)
-        if retrieved is None:
-            raise RuntimeError(f"Staged write cannot be retrieved; persist failed")
+        if retrieved is None or retrieved.get("id") != pid or retrieved.get("subsystem") != subsystem:
+            raise RuntimeError("Staged write could not be retrieved and verified")
     except Exception as e:  # pragma: no cover - disk failure path
         logger.error("Failed to stage pending %s write (verified): %s", subsystem, e, exc_info=True)
         return {"success": False, "error": str(e)}  # fail-closed on staging failure
@@ -230,25 +244,19 @@ def evaluate_gate(subsystem: str, *, inline_summary: str = "", inline_detail: st
     inline prompt when an interactive channel exists, else stage. The gate only ever delays a 
     write, never silently refuses it; ``blocked`` is produced only when the user actively denies 
     the inline prompt."""
-    # Skip gate for unknown subsystems (backward compat)
-    if subsystem != MEMORY and subsystem not in SKILLS:
+    if subsystem not in _SUBSYSTEMS:
+        return GateDecision(blocked=True, message=f"Unknown write-approval subsystem: {subsystem!r}. Write refused.")
+    try:
+        enabled = _read_write_approval_setting(subsystem)
+    except Exception as exc:
+        logger.error("Write-approval config unavailable or invalid for %s: %s", subsystem, exc, exc_info=True)
+        return GateDecision(
+            blocked=True,
+            message=f"Write approval is not safely configured for {subsystem}; write refused. "
+                    "Set an explicit boolean in config.yaml and retry.",
+        )
+    if not enabled:
         return GateDecision(allow=True)
-    # Get raw config value - MISSING means key absent, False/None mean explicit disablement
-    from approval import MISSING  # Import here to avoid circular dependencies
-    from hermes_cli.config import load_config, cfg_get
-    cfg = load_config()
-    val = cfg_get(cfg, 'memory', 'write_approval')  # Returns MISSING if absent
-    
-    if val is MISSING:
-        return GateDecision(allow=False)  # Missing config → fail-closed block (not "gate off", it's an error state)
-    
-    # Now val is present but could be True, False, None, or a string - normalize and process
-    enabled = _normalize_enabled(val)
-    
-    if enabled:  # Gate ON
-        pass  # Proceed with approval checks below  
-    else:  # Gate OFF (explicit false/None from config; not missing which was handled above)
-        return GateDecision(allow=True)  # Explicit disablement → allow immediate writes
     # Skills are too big to review inline; a background write runs in a daemon thread with no user.
     if subsystem == SKILLS or current_origin() == "background_review":
         return _staged(subsystem)
