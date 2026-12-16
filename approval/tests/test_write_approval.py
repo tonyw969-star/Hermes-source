@@ -70,6 +70,13 @@ def test_unknown_subsystem_is_blocked():
     assert not decision.allow
 
 
+def test_legacy_normalizer_export_remains_available():
+    assert wa._normalize_enabled(True) is True
+    assert wa._normalize_enabled(False) is False
+    assert wa._normalize_enabled(None) is False
+    assert wa._normalize_enabled("legacy-value") is True
+
+
 def test_stage_write_persists_and_retrieves_record(tmp_path, monkeypatch):
     monkeypatch.setattr(wa, "_pending_path",
                         lambda subsystem, pid: tmp_path / subsystem / f"{pid}.json")
